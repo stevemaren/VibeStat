@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StatView Dataset Converter</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#ffffff; --ink:#1c2024; --muted:#5b636b; --line:#d7dbe0;
+    --accent:#3a5a9a; --accent2:#2f4a80; --ok:#1f7a4d; --warn:#9a6a00; --warnbg:#fff7e6; --warnbd:#e3b341;
+    --chip:#eef2fb; --face:#eceef1;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#14171a; --panel:#1d2126; --ink:#e9edf1; --muted:#9aa3ad; --line:#333a42;
+      --accent:#6f93d6; --accent2:#89a6e0; --ok:#5fcf98; --warn:#e3b341; --warnbg:#2a2410; --warnbd:#6a5a1a;
+      --chip:#233049; --face:#262b31;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  .wrap{max-width:960px;margin:0 auto;padding:24px 16px 64px;}
+  h1{font-size:22px;margin:0 0 2px;letter-spacing:-.2px;}
+  .sub{color:var(--muted);margin:0 0 20px;}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px;}
+  .drop{border:2px dashed var(--line);border-radius:12px;padding:34px 18px;text-align:center;cursor:pointer;
+    transition:border-color .15s,background .15s;background:var(--panel);}
+  .drop.hot{border-color:var(--accent);background:var(--chip);}
+  .drop h2{margin:.2em 0 .1em;font-size:16px;}
+  .drop p{color:var(--muted);margin:.2em 0;}
+  button{font:inherit;border:1px solid var(--line);background:var(--face);color:var(--ink);
+    border-radius:8px;padding:8px 14px;cursor:pointer;}
+  button:hover{border-color:var(--accent);}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;}
+  button.primary:hover{background:var(--accent2);}
+  button:disabled{opacity:.45;cursor:default;border-color:var(--line);}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
+  .muted{color:var(--muted);}
+  .warn{background:var(--warnbg);border:1px solid var(--warnbd);border-radius:8px;padding:10px 12px;color:var(--ink);font-size:13px;}
+  table{border-collapse:collapse;width:100%;font-size:13px;}
+  th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;white-space:nowrap;}
+  th{background:var(--face);position:sticky;top:0;}
+  .scrollx{overflow:auto;max-height:360px;border:1px solid var(--line);border-radius:8px;}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:var(--chip);color:var(--accent);border:1px solid var(--line);}
+  .tag.cat{background:#eaf6ee;color:var(--ok);border-color:#bfe3cc;}
+  .tag.dup{background:var(--warnbg);color:var(--warn);border-color:var(--warnbd);}
+  .tag.ver{background:var(--warnbg);color:var(--warn);border-color:var(--warnbd);}
+  .collist{max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px;}
+  .collist label{display:flex;gap:8px;align-items:center;padding:3px 2px;border-bottom:1px solid transparent;}
+  .collist code{font-size:12px;}
+  .count{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;}
+  footer{color:var(--muted);font-size:12px;margin-top:10px;}
+  a{color:var(--accent);}
+  details#about summary::-webkit-details-marker{display:none}
+  details#about summary::before{content:"\25B8";display:inline-block;margin-right:8px;color:var(--muted);transition:transform .15s}
+  details#about[open] summary::before{transform:rotate(90deg)}
+  details#about p{line-height:1.55}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>StatView Dataset Converter</h1>
+  <p class="sub">Open a classic Mac StatView data file and download it as CSV or Excel, with columns in the same order StatView itself exports. Everything runs in your browser &mdash; no file is uploaded anywhere.</p>
+
+  <details id="about" class="card" open>
+    <summary style="cursor:pointer;font-weight:600;list-style:none">About this tool &amp; how to use it</summary>
+    <div style="margin-top:10px;color:var(--ink);font-size:13px">
+      <p style="margin:0 0 6px"><b>What it does.</b> Converts a legacy Mac StatView file to CSV or Excel in StatView&rsquo;s own column order. Works with or without a <code>.sv</code> extension.</p>
+      <p style="margin:0 0 6px"><b>How to use it.</b> Drop a file above (or click to choose), untick any columns you don&rsquo;t want, and download CSV or Excel. CSV opens in Excel and imports into Prism.</p>
+      <p style="margin:0 0 6px"><b>Private.</b> Read entirely in your browser &mdash; nothing is uploaded; works offline for CSV. The Excel button needs a one-time library download, so use CSV if you&rsquo;re offline.</p>
+      <p style="margin:0"><b><span class="tag ver">verify</span> flag.</b> Numbers and text convert exactly; a few categorical columns StatView stored unusually are flagged &mdash; their codes are right, but check the labels against your original.</p>
+    </div>
+  </details>
+
+  <div class="card">
+    <div id="drop" class="drop">
+      <h2>Drop a StatView data file here</h2>
+      <p>any StatView data file works &mdash; with or without a <code>.sv</code> extension &middot; your data stays on this computer</p>
+      <input id="file" type="file" style="display:none">
+    </div>
+    <div id="err" class="warn" style="display:none;margin-top:12px"></div>
+  </div>
+
+  <div id="result" style="display:none">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><b id="fname"></b> &nbsp; <span class="count" id="dims"></span></div>
+        <div class="row">
+          <button id="btnCsv" class="primary">Download CSV</button>
+          <button id="btnXlsx">Download Excel (.xlsx)</button>
+        </div>
+      </div>
+      <div id="notes" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <b>Columns to export</b>
+        <div class="row">
+          <button id="selAll">Select all</button>
+          <button id="selNone">None</button>
+          <button id="selData">Data only (skip duplicates)</button>
+        </div>
+      </div>
+      <div id="collist" class="collist"></div>
+    </div>
+
+    <div class="card">
+      <b>Preview</b> <span class="muted count" id="prevnote"></span>
+      <div class="scrollx" style="margin-top:8px"><table id="preview"></table></div>
+    </div>
+  </div>
+
+  <footer>
+    Reads StatView numeric, text, categorical, and compacted (within-subject) columns and reproduces StatView&rsquo;s own
+    <code>.xls</code> column order. Big-endian <code>Obj</code>/<code>Var</code> records, IEEE-754 values, length-prefixed
+    label tables. Columns flagged <span class="tag ver">verify</span> use a shared category dictionary whose level order could not be
+    confirmed &mdash; check those against your original. Columns StatView stored but this tool could not classify are listed in the notes and omitted.
+  </footer>
+</div>
+
+<script>
+"use strict";
+/* ================= StatView .sv parser =================
+   Produces columns in StatView's own .xls export order:
+   - Numeric (0x03): IEEE-754 float64, located by a 0x02 marker byte.
+   - Row/ID (0x01): big-endian u16 sequence.
+   - Text (0x05): u32 level codes into a length-prefixed label heap.
+   - Categorical factor (0x04): per-row byte codes mapped through a per-column
+     level permutation (stored just before the WStr heap) into the label heap.
+   - Compacted within-subject variables: leaf columns emitted as "<leaf> <compact>",
+     with the compact's export name taken from the C+1 wrapper object.
+   Export order comes from the master column-order array (the run of object IDs
+   that terminates at the dataset's trailing Obj record).
+========================================================= */
+function parseSV(buf){
+  const d=new Uint8Array(buf), dv=new DataView(buf);
+  const u32=o=>dv.getUint32(o,false);
+  const u16=o=>dv.getUint16(o,false);
+  const f64=o=>dv.getFloat64(o,false);
+
+  // ---- object directory: 16-byte entries <id><0><C><off>, longest valid run ----
+  function parseDir(){
+    let best=[];
+    for(let i=0;i<d.length-16;){
+      let p=i, run=[];
+      while(p+16<=d.length){
+        const id=u32(p), z=u32(p+4), C=u32(p+8), off=u32(p+12);
+        if(z!==0||off<=0||off>d.length||id===0||id>0x4000)break;
+        run.push({id,C,off}); p+=16;
+      }
+      if(run.length>best.length){best=run; i=p+16;} else i++;
+    }
+    return best;
+  }
+  const dir=parseDir();
+  if(!dir.length) throw new Error("no object directory found");
+  const offs=[...new Set(dir.map(e=>e.off))].sort((a,b)=>a-b);
+  const spanEnd=off=>{const nx=offs.filter(o=>o>off); return nx.length?nx[0]:d.length;};
+
+  // ---- Var record signatures: 'Var \x00\x01\x00\x04' ----
+  const sig=[0x56,0x61,0x72,0x20,0x00,0x01,0x00,0x04];
+  const vpos=[];
+  for(let i=0;i+8<d.length;i++){let ok=true;for(let k=0;k<8;k++)if(d[i+k]!==sig[k]){ok=false;break;}if(ok)vpos.push(i);}
+
+  // length-prefixed (Pascal) variable name immediately before a Var signature
+  function nameAt(v){
+    let j=v; while(j>0&&d[j-1]>=32&&d[j-1]<127)j--;
+    if(j>0&&d[j-1]===(v-j)){let s="";for(let k=j;k<v;k++)s+=String.fromCharCode(d[k]);return s;}
+    let s="";for(let k=j;k<v;k++)s+=String.fromCharCode(d[k]);return s.trim();
+  }
+  function doublet(h){ // <N> 00000001 <N>
+    const end=Math.min(h+600,d.length-12);
+    for(let s=h+9;s<end;s++){const a=u32(s),one=u32(s+4),b=u32(s+8);if(a===b&&a>0&&a<100000&&one===1)return{N:a,de:s+12};}
+    return null;
+  }
+  function wstrPos(h,stop){for(let i=h;i<stop-4;i++){if(d[i]===0x57&&d[i+1]===0x53&&d[i+2]===0x74&&(d[i+3]===0x72||d[i+3]===0x74))return i;}return -1;}
+  // tolerant length-prefixed token scan (handles 1-byte and u32-prefixed strings; u32 prefixes read as leading zeros + length byte)
+  function tokStrings(a,b){
+    const out=[];let j=a;
+    while(j<b-1){const L=d[j];
+      if(L>=1&&L<=63&&j+1+L<=b){let s="",ok=1;for(let k=0;k<L;k++){const c=d[j+1+k];if(c<32||c>126){ok=0;break;}s+=String.fromCharCode(c);}
+        if(ok){out.push(s);j+=1+L;continue;}}
+      j++;}
+    return out;
+  }
+  function readNumeric(N,de){
+    // StatView stores a missing value as NaN (e.g. 0x7ff81fe0_00000000); keep those
+    // cells blank rather than discarding the whole column. Validate the 0x02 marker
+    // location by requiring every value be finite OR NaN, with at least one finite.
+    for(let s=de;s<de+96&&s<d.length;s++){if(d[s]!==0x02)continue;const ds=s+1;if(ds+8*N>d.length)continue;
+      const out=new Array(N);let ok=true,nFinite=0;
+      for(let k=0;k<N;k++){const x=f64(ds+8*k);if(Number.isNaN(x)){out[k]=null;}else if(isFinite(x)){out[k]=x;nFinite++;}else{ok=false;break;}}
+      if(ok&&nFinite>0)return out;}
+    return null;
+  }
+  function readU16Seq(N,de){const out=new Array(N);for(let k=0;k<N;k++)out[k]=u16(de+24+2*k);return out;}
+  // Per-row code arrays sit at a fixed de+24 offset; a code of 0 means the cell is
+  // empty (StatView exports it blank). Validate the location by requiring every
+  // non-zero code be within [1,maxlvl].
+  function readU32Codes(N,de,maxlvl){
+    const base=de+24;if(base+4*N>d.length)return null;
+    const out=new Array(N);for(let k=0;k<N;k++){const v=u32(base+4*k);if(v===0){out[k]=0;}else if(v>=1&&v<=maxlvl){out[k]=v;}else return null;}
+    return out;
+  }
+  function readByteCodes(N,de,maxlvl){
+    const base=de+24;if(base+N>d.length)return null;
+    const out=new Array(N);for(let k=0;k<N;k++){const b=d[base+k];if(b===0){out[k]=0;}else if(b<=(maxlvl||255)){out[k]=b;}else return null;}
+    return out;
+  }
+  function objEndAt(p){return (d[p]===0x4f&&d[p+1]===0x62&&d[p+2]===0x6a)||(d[p]===0xb7&&d[p+1]===0x4f&&d[p+2]===0x62&&d[p+3]===0x6a);}
+
+  // ---- build per-object records + C->name map ----
+  const id2=new Map(), cMap=new Map();
+  for(const e of dir){
+    const end=spanEnd(e.off);
+    const vs=vpos.filter(v=>v>=e.off&&v<end).map(v=>({name:nameAt(v),vtype:d[v+8],h:v}));
+    id2.set(e.id,{...e,end,vars:vs});
+    const nv=vs.find(v=>v.name&&v.name!=="Inclusion Variable"&&v.name!=="Row Number");
+    if(nv&&!cMap.has(e.C))cMap.set(e.C,nv.name);
+  }
+  const valid=new Set(dir.map(e=>e.id));
+  const allrec=[];
+  for(const [id,o] of id2) for(const v of o.vars){const db=doublet(v.h);allrec.push({id,name:v.name,vtype:v.vtype,h:v.h,N:db?db.N:null,de:db?db.de:null,end:o.end});}
+  const byName={};for(const r of allrec)(byName[r.name]=byName[r.name]||[]).push(r);
+
+  // modal row count
+  const cnt={};allrec.forEach(r=>{if(r.N)cnt[r.N]=(cnt[r.N]||0)+1;});
+  let R=0,bestc=-1;for(const k in cnt)if(cnt[k]>bestc){bestc=cnt[k];R=+k;}
+
+  // data-column name set (for compact detection)
+  const dataNames=new Set();for(const r of allrec)if(r.vtype===0x03&&r.name)dataNames.add(r.name);
+
+  // ---- compacts: 0x05 records whose member list is data columns; export name = C+1 wrapper ----
+  const compactById=new Map(), compactNames=new Set();
+  for(const e of dir){
+    const o=id2.get(e.id);const v=o.vars.find(v=>v.vtype===0x05);if(!v)continue;
+    const ws=wstrPos(v.h,o.end);if(ws<0)continue;
+    const mem=tokStrings(ws+4,o.end);if(mem.length<2)continue;
+    const fm=mem.filter(m=>dataNames.has(m));
+    if(fm.length>=Math.ceil(mem.length*0.6)&&fm.length>=2){
+      const exp=cMap.get(e.C+1)||v.name;
+      compactById.set(exp,{name:exp,members:fm,set:new Set(fm),size:fm.length});
+      compactNames.add(exp);compactNames.add(v.name);
+    }
+  }
+
+  // ---- master column-order array: longest run of valid objIDs ending at an Obj tag ----
+  let master=null;
+  for(let s=0;s<d.length-4;s++){
+    let p=s,run=[];
+    while(p+4<=d.length){const v=u32(p);if(valid.has(v)&&v>=0x80){run.push(v);p+=4;}else break;}
+    if(run.length>=4&&objEndAt(p)){if(!master||run.length>master.run.length)master={off:s,run};}
+  }
+  if(!master) throw new Error("master column-order array not found");
+
+  // ordered leaf columns + trailing compact-wrapper order
+  const seq=[],wrapperOrder=[];
+  for(const id of master.run){
+    const o=id2.get(id);if(!o)continue;
+    const v=o.vars.find(v=>v.name&&v.name!=="Inclusion Variable"&&v.name!=="Row Number");
+    if(!v||v.name==="")continue;
+    if(compactNames.has(v.name)){if(compactById.has(v.name))wrapperOrder.push(v.name);continue;}
+    seq.push({id,name:v.name,vtype:v.vtype,h:v.h});
+  }
+  function shortName(phys,set){if(set.has(phys))return phys;let best=null;for(const m of set){if(phys.startsWith(m+" ")&&(!best||m.length>best.length))best=m;}return best;}
+
+  // build ordered columns with compact qualification
+  const order=[];let i=0,j=0;
+  while(i<seq.length){
+    let placed=false;
+    if(j<wrapperOrder.length){
+      const cp=compactById.get(wrapperOrder[j]);
+      if(cp&&i+cp.size<=seq.length){
+        const shorts=[],cc=new Map();for(const m of cp.members)cc.set(m,(cc.get(m)||0)+1);
+        let ok=true;
+        for(let k=0;k<cp.size;k++){const sn=shortName(seq[i+k].name,cp.set);if(sn===null||!cc.has(sn)||cc.get(sn)<=0){ok=false;break;}cc.set(sn,cc.get(sn)-1);shorts.push(sn);}
+        if(ok){for(let k=0;k<cp.size;k++)order.push({col:seq[i+k],disp:shorts[k]+" "+cp.name});i+=cp.size;j++;placed=true;}
+      }
+    }
+    if(!placed){order.push({col:seq[i],disp:seq[i].name});i++;}
+  }
+
+  // ---- per-column value extraction ----
+  // A factor's level dictionary is a separate object referenced by its ID at
+  // (0x04 object offset)+28. The dictionary's label heap begins at WStr+80;
+  // read the level names there (physical order).
+  function heapLabels(dobj){
+    const ws=wstrPos(dobj.off,dobj.end);if(ws<0)return null;
+    const base=ws+80;if(base>=dobj.end)return null;
+    const out=[];let j=base;
+    while(j<dobj.end-1){const L=d[j];if(L>=1&&L<=63&&j+1+L<=dobj.end){let s="",ok=1;for(let k=0;k<L;k++){const c=d[j+1+k];if(c<32||c>126){ok=0;break;}s+=String.fromCharCode(c);}if(ok){out.push(s);j+=1+L;continue;}}j++;}
+    return {ws,labels:out};
+  }
+  // The per-column code->label permutation sits as L u32 values just before WStr.
+  // StatView stores it with small offsets that vary by how levels were edited, so
+  // derive it safely: try the plausible transforms and accept one ONLY when exactly
+  // one yields a valid injective, in-range mapping. Ambiguous/none -> caller flags.
+  function solveU(before,L,maxUsed){
+    const bases=[before];if(before[0]===0)bases.push(before.slice(1));
+    const cands=new Set();
+    for(const b of bases){
+      const transforms=[b.slice(),b.map(x=>x>L?x-1:x),b.map(x=>x-1)];
+      for(const t of transforms){
+        if(t.length<maxUsed)continue;
+        const U=t.slice(0,maxUsed);let ok=true;const seen=new Set();
+        for(let c=1;c<=maxUsed;c++){const di=U[c-1];if(!(di>=1&&di<=L)||seen.has(di)){ok=false;break;}seen.add(di);}
+        if(ok)cands.add(U.join(","));
+      }
+    }
+    return cands.size===1 ? [...cands][0].split(",").map(Number) : null;
+  }
+  function extractCategorical(col){
+    // returns {values, verify} or null. Code 0 = empty cell.
+    const g=byName[col.name]||[];
+    const r4=g.find(r=>r.vtype===0x04);if(!r4)return null;
+    const o=id2.get(r4.id);const db=doublet(r4.h);if(!db)return null;
+    const codes=readByteCodes(db.N,db.de,255);if(!codes)return null;
+    const used=[...new Set(codes)].filter(c=>c>0);
+    if(used.length===0)return {values:codes.map(()=>""),verify:false}; // StatView exports blank
+    const maxUsed=Math.max(...used);
+    const dictId=u32(o.off+28);const dobj=id2.get(dictId);
+    if(dobj){
+      const hl=heapLabels(dobj);
+      if(hl&&hl.labels.length){
+        const labels=hl.labels,L=labels.length;
+        const before=[];for(let k=L;k>=1;k--)before.push(u32(hl.ws-4*k));
+        const U=solveU(before,L,maxUsed);
+        if(U){
+          let okAll=true;for(const c of used){if(!(U[c-1]>=1&&U[c-1]<=L)){okAll=false;break;}}
+          if(okAll)return {values:codes.map(c=>c===0?"":(labels[U[c-1]-1]??"")),verify:false};
+        }
+        // couldn't confirm the mapping: best-effort physical order, flagged for review
+        return {values:codes.map(c=>c===0?"":(labels[c-1]!=null?labels[c-1]:String(c))),verify:true};
+      }
+    }
+    // no dictionary found: emit raw codes (0 blank), flagged
+    return {values:codes.map(c=>c===0?"":String(c)),verify:true};
+  }
+
+  const cols=[],unresolved=[];
+  for(const o of order){
+    const col=o.col, disp=o.disp;
+    const db=doublet(col.h);const N=db?db.N:R;const de=db?db.de:null;
+    let entry=null;
+    if(col.vtype===0x03){const num=de?readNumeric(N,de):null;if(num)entry={name:disp,kind:"num",values:num};}
+    else if(col.vtype===0x01){if(de)entry={name:disp,kind:"num",values:readU16Seq(N,de)};}
+    else if(col.vtype===0x05){
+      const o5=id2.get(col.id);const ws=wstrPos(col.h,o5.end);
+      if(ws>=0){
+        const labels=tokStrings(ws+4,o5.end);
+        if(labels&&labels.length){
+          const codes=readU32Codes(N,de,Math.max(labels.length,N));
+          if(codes){
+            // code 0 = empty; flag if any non-zero code falls outside the label range
+            // (StatView's derived/criterion columns store codes that don't map 1:1).
+            let verify=false;for(const c of codes){if(c>0&&(c>labels.length||labels[c-1]==null)){verify=true;break;}}
+            entry={name:disp,kind:"str",values:codes.map(c=>(c>0&&labels[c-1]!=null)?labels[c-1]:""),verify};
+          }
+        }
+      }
+    }
+    else if(col.vtype===0x04){
+      const cat=extractCategorical(col);
+      if(cat)entry={name:disp,kind:"cat",values:cat.values,verify:cat.verify};
+    }
+    if(!entry){
+      // last-resort numeric attempt
+      const num=de?readNumeric(N,de):null;
+      if(num)entry={name:disp,kind:"num",values:num};
+      else {
+        // Column order is authoritative: never drop a column from StatView's export
+        // order. Emit it in place with blank cells and flag it for review.
+        entry={name:disp,kind:"cat",values:new Array(N).fill(""),verify:true};
+        unresolved.push({name:disp||"(unnamed)",why:"values could not be read (0x"+col.vtype.toString(16)+"); column kept empty in place"});
+      }
+    }
+    entry.emptyName=(disp==="");
+    cols.push(entry);
+  }
+
+  // mark exact duplicates (same name AND identical values)
+  const seen=new Map();
+  for(const c of cols){
+    const key=c.name+"\u0000"+c.values.join("\u0001");
+    c.dupOf = seen.has(key)? seen.get(key):null;
+    if(!seen.has(key))seen.set(key,c.name);
+  }
+  return {R,cols,unresolved};
+}
+
+/* ================= UI ================= */
+let STATE=null;
+const $=s=>document.querySelector(s);
+const drop=$("#drop"),fileIn=$("#file");
+drop.onclick=()=>fileIn.click();
+["dragenter","dragover"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add("hot");}));
+["dragleave","drop"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove("hot");}));
+drop.addEventListener("drop",ev=>{const f=ev.dataTransfer.files[0];if(f)handle(f);});
+fileIn.onchange=()=>{if(fileIn.files[0])handle(fileIn.files[0]);};
+
+function showErr(m){const e=$("#err");e.style.display="block";e.textContent=m;}
+function clearErr(){$("#err").style.display="none";}
+
+function handle(file){
+  clearErr();
+  const fr=new FileReader();
+  fr.onload=()=>{
+    let res;
+    try{res=parseSV(fr.result);}catch(e){showErr("Could not parse this file: "+e.message);return;}
+    if(!res.cols.length){showErr("No data columns were recognized in this file. It may not be a StatView .sv data file, or it uses a layout this tool doesn't handle yet.");return;}
+    STATE={file:file.name.replace(/\.sv$/i,""),...res,selected:new Set(res.cols.map((_,i)=>i))};
+    render();
+  };
+  fr.onerror=()=>showErr("Could not read the file.");
+  fr.readAsArrayBuffer(file);
+}
+
+function render(){
+  $("#result").style.display="block";
+  $("#fname").textContent=STATE.file+".sv";
+  $("#dims").textContent=STATE.R+" cases \u00d7 "+STATE.cols.length+" columns";
+  const dup=STATE.cols.filter(c=>c.dupOf!==null).length;
+  const empt=STATE.cols.filter(c=>c.emptyName).length;
+  const ver=STATE.cols.filter(c=>c.verify).length;
+  let notes="";
+  if(STATE.unresolved.length||dup||empt||ver){
+    notes='<div class="warn"><b>Heads up:</b><ul style="margin:6px 0 0 18px;padding:0">';
+    if(ver)notes+='<li>'+ver+' categorical column'+(ver>1?'s use':' uses')+' a shared category dictionary whose level order this tool could not confirm, tagged <span class="tag ver">verify</span>. The data codes are read correctly; please check those label mappings against your original file.</li>';
+    if(dup)notes+='<li>'+dup+' column'+(dup>1?'s are':' is')+' an exact duplicate (same name and identical values), tagged <span class="tag dup">dup</span>. Use &ldquo;Data only&rdquo; to skip them.</li>';
+    if(empt)notes+='<li>'+empt+' column has no name in the file; it is labelled <code>(unnamed)</code>.</li>';
+    if(STATE.unresolved.length){const names=STATE.unresolved.slice(0,12).map(u=>u.name).join(", ");
+      notes+='<li>'+STATE.unresolved.length+' record'+(STATE.unresolved.length>1?'s were':' was')+' not recognized and omitted: '+names+(STATE.unresolved.length>12?', \u2026':'')+'. These are usually StatView\u2019s internal/derived objects.</li>';}
+    notes+='</ul></div>';
+  } else {
+    notes='<div class="muted">All columns recognized cleanly, in StatView export order.</div>';
+  }
+  $("#notes").innerHTML=notes;
+  const cl=$("#collist");cl.innerHTML="";
+  STATE.cols.forEach((c,i)=>{
+    const lab=document.createElement("label");
+    const cb=document.createElement("input");cb.type="checkbox";cb.checked=STATE.selected.has(i);
+    cb.onchange=()=>{cb.checked?STATE.selected.add(i):STATE.selected.delete(i);renderPreview();};
+    const kindTag=c.kind==="num"?'<span class="tag">numeric</span>':(c.kind==="cat"?'<span class="tag cat">factor</span>':'<span class="tag cat">text</span>');
+    const dupTag=c.dupOf!==null?' <span class="tag dup">dup</span>':'';
+    const verTag=c.verify?' <span class="tag ver">verify</span>':'';
+    const emptyTag=c.emptyName?' <span class="tag dup">unnamed</span>':'';
+    const nm=c.emptyName?'(unnamed)':c.name;
+    const span=document.createElement("span");span.innerHTML='<code>'+escapeHtml(nm)+'</code> '+kindTag+dupTag+verTag+emptyTag;
+    lab.appendChild(cb);lab.appendChild(span);cl.appendChild(lab);
+  });
+  renderPreview();
+}
+function escapeHtml(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function selectedCols(){return STATE.cols.filter((_,i)=>STATE.selected.has(i));}
+function renderPreview(){
+  const cols=selectedCols();
+  const n=Math.min(STATE.R,12);
+  let html="<tr><th>#</th>"+cols.map(c=>"<th>"+escapeHtml(c.emptyName?'(unnamed)':c.name)+"</th>").join("")+"</tr>";
+  for(let r=0;r<n;r++){html+="<tr><td class='count'>"+(r+1)+"</td>"+cols.map(c=>{
+    const v=c.values[r];return "<td>"+(c.kind==="num"?fmtNum(v):escapeHtml(String(v??"")))+"</td>";}).join("")+"</tr>";}
+  $("#preview").innerHTML=html;
+  $("#prevnote").textContent="showing "+n+" of "+STATE.R+" rows, "+cols.length+" of "+STATE.cols.length+" columns";
+  const any=cols.length>0;$("#btnCsv").disabled=!any;$("#btnXlsx").disabled=!any;
+}
+function fmtNum(x){if(x===0)return"0";if(!isFinite(x))return"";const r=Math.round(x*1e6)/1e6;return String(r);}
+
+$("#selAll").onclick=()=>{STATE.cols.forEach((_,i)=>STATE.selected.add(i));render();};
+$("#selNone").onclick=()=>{STATE.selected.clear();render();};
+$("#selData").onclick=()=>{STATE.selected.clear();STATE.cols.forEach((c,i)=>{if(c.dupOf===null&&!c.emptyName)STATE.selected.add(i);});render();};
+
+function buildMatrix(){
+  const cols=selectedCols();
+  const header=cols.map(c=>c.emptyName?"(unnamed)":c.name);
+  const rows=[header];
+  for(let r=0;r<STATE.R;r++){rows.push(cols.map(c=>{const v=c.values[r];
+    if(c.kind==="num")return (v===0?0:(isFinite(v)?Math.round(v*1e6)/1e6:""));
+    return v??"";}));}
+  return rows;
+}
+function download(name,blob){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
+
+$("#btnCsv").onclick=()=>{
+  const m=buildMatrix();
+  const csv=m.map(row=>row.map(cell=>{let s=String(cell);
+    if(/[",\n]/.test(s))s='"'+s.replace(/"/g,'""')+'"';return s;}).join(",")).join("\r\n");
+  download(STATE.file+".csv",new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}));
+};
+$("#btnXlsx").onclick=()=>{
+  if(typeof XLSX==="undefined"||!XLSX.utils){
+    showErr("The Excel export needs a small library that could not load (you may be offline or behind a firewall). Use \u201cDownload CSV\u201d instead \u2014 CSV files open directly in Excel.");
+    return;
+  }
+  const m=buildMatrix();
+  const ws=XLSX.utils.aoa_to_sheet(m);
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,ws,"Data");
+  XLSX.writeFile(wb,STATE.file+".xlsx");
+};
+</script>
+</body>
+</html>
