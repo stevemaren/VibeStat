@@ -71,13 +71,35 @@ jobs:
         #   working-directory: ./vibestat
         # and set projectPath below to match.
 
+      - name: Prepare Apple notary API key (macOS, only if configured)
+        if: matrix.platform == 'macos-latest'
+        env:
+          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY_B64 }}
+        run: |
+          if [ -n "$APPLE_API_KEY_B64" ]; then
+            KEY_PATH="$RUNNER_TEMP/apple_api_key.p8"
+            echo "$APPLE_API_KEY_B64" | base64 --decode > "$KEY_PATH"
+            echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+            echo "Apple notary API key prepared -> signed + notarized build."
+          else
+            echo "No Apple signing secrets set -> ad-hoc/unsigned build (current behavior)."
+          fi
+
       - name: Build app and create the release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Ad-hoc sign so unsigned Apple Silicon builds aren't flagged "damaged".
-          # Replace with a real Developer ID + notarization later (see SETUP.md).
-          APPLE_SIGNING_IDENTITY: '-'
+          # --- macOS code signing & notarization (optional, gated) ---
+          # With none of the secrets below set, APPLE_SIGNING_IDENTITY falls back to
+          # '-' (ad-hoc) and notarization is skipped -- i.e. the current unsigned
+          # behavior, unchanged. Add the secrets (see docs/CODE_SIGNING.md) and the
+          # NEXT build signs + notarizes, no further code changes required.
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          # APPLE_API_KEY_PATH is exported by the "Prepare Apple notary API key" step.
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'vibestat-v__VERSION__' }}
           releaseName: ${{ github.ref_type == 'tag' && github.ref_name || 'VibeStat v__VERSION__' }}
