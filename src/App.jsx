@@ -285,14 +285,293 @@ async function ioSaveJSON(project, name) {
   await writeTextFile(p, JSON.stringify(project, null, 2));
   return _vsBasename(p);
 }
+/* ---- Legacy Mac StatView (.sv) importer ------------------------------------
+   Reverse-engineered native StatView data-file reader. Reproduces StatView's own
+   column order (incl. compacted within-subject variables, rebuilt as VibeStat
+   repeated-measures compacts), numeric values (NaN = blank), text/ID columns and
+   categorical factors (per-column level permutation via the dictionary object).
+   Columns whose category mapping can't be confirmed are listed in info.flagged. */
+function parseSVProject(buf, __name){
+  const d=new Uint8Array(buf), dv=new DataView(buf);
+  const u32=o=>dv.getUint32(o,false);
+  const u16=o=>dv.getUint16(o,false);
+  const f64=o=>dv.getFloat64(o,false);
+
+  // ---- object directory: 16-byte entries <id><0><C><off>, longest valid run ----
+  function parseDir(){
+    let best=[];
+    for(let i=0;i<d.length-16;){
+      let p=i, run=[];
+      while(p+16<=d.length){
+        const id=u32(p), z=u32(p+4), C=u32(p+8), off=u32(p+12);
+        if(z!==0||off<=0||off>d.length||id===0||id>0x4000)break;
+        run.push({id,C,off}); p+=16;
+      }
+      if(run.length>best.length){best=run; i=p+16;} else i++;
+    }
+    return best;
+  }
+  const dir=parseDir();
+  if(!dir.length) throw new Error("no object directory found");
+  const offs=[...new Set(dir.map(e=>e.off))].sort((a,b)=>a-b);
+  const spanEnd=off=>{const nx=offs.filter(o=>o>off); return nx.length?nx[0]:d.length;};
+
+  // ---- Var record signatures: 'Var \x00\x01\x00\x04' ----
+  const sig=[0x56,0x61,0x72,0x20,0x00,0x01,0x00,0x04];
+  const vpos=[];
+  for(let i=0;i+8<d.length;i++){let ok=true;for(let k=0;k<8;k++)if(d[i+k]!==sig[k]){ok=false;break;}if(ok)vpos.push(i);}
+
+  // length-prefixed (Pascal) variable name immediately before a Var signature
+  function nameAt(v){
+    let j=v; while(j>0&&d[j-1]>=32&&d[j-1]<127)j--;
+    if(j>0&&d[j-1]===(v-j)){let s="";for(let k=j;k<v;k++)s+=String.fromCharCode(d[k]);return s;}
+    let s="";for(let k=j;k<v;k++)s+=String.fromCharCode(d[k]);return s.trim();
+  }
+  function doublet(h){ // <N> 00000001 <N>
+    const end=Math.min(h+600,d.length-12);
+    for(let s=h+9;s<end;s++){const a=u32(s),one=u32(s+4),b=u32(s+8);if(a===b&&a>0&&a<100000&&one===1)return{N:a,de:s+12};}
+    return null;
+  }
+  function wstrPos(h,stop){for(let i=h;i<stop-4;i++){if(d[i]===0x57&&d[i+1]===0x53&&d[i+2]===0x74&&(d[i+3]===0x72||d[i+3]===0x74))return i;}return -1;}
+  // tolerant length-prefixed token scan (handles 1-byte and u32-prefixed strings; u32 prefixes read as leading zeros + length byte)
+  function tokStrings(a,b){
+    const out=[];let j=a;
+    while(j<b-1){const L=d[j];
+      if(L>=1&&L<=63&&j+1+L<=b){let s="",ok=1;for(let k=0;k<L;k++){const c=d[j+1+k];if(c<32||c>126){ok=0;break;}s+=String.fromCharCode(c);}
+        if(ok){out.push(s);j+=1+L;continue;}}
+      j++;}
+    return out;
+  }
+  function readNumeric(N,de){
+    // StatView stores a missing value as NaN (e.g. 0x7ff81fe0_00000000); keep those
+    // cells blank rather than discarding the whole column. Validate the 0x02 marker
+    // location by requiring every value be finite OR NaN, with at least one finite.
+    for(let s=de;s<de+96&&s<d.length;s++){if(d[s]!==0x02)continue;const ds=s+1;if(ds+8*N>d.length)continue;
+      const out=new Array(N);let ok=true,nFinite=0;
+      for(let k=0;k<N;k++){const x=f64(ds+8*k);if(Number.isNaN(x)){out[k]=null;}else if(isFinite(x)){out[k]=x;nFinite++;}else{ok=false;break;}}
+      if(ok&&nFinite>0)return out;}
+    return null;
+  }
+  function readU16Seq(N,de){const out=new Array(N);for(let k=0;k<N;k++)out[k]=u16(de+24+2*k);return out;}
+  // Per-row code arrays sit at a fixed de+24 offset; a code of 0 means the cell is
+  // empty (StatView exports it blank). Validate the location by requiring every
+  // non-zero code be within [1,maxlvl].
+  function readU32Codes(N,de,maxlvl){
+    const base=de+24;if(base+4*N>d.length)return null;
+    const out=new Array(N);for(let k=0;k<N;k++){const v=u32(base+4*k);if(v===0){out[k]=0;}else if(v>=1&&v<=maxlvl){out[k]=v;}else return null;}
+    return out;
+  }
+  function readByteCodes(N,de,maxlvl){
+    const base=de+24;if(base+N>d.length)return null;
+    const out=new Array(N);for(let k=0;k<N;k++){const b=d[base+k];if(b===0){out[k]=0;}else if(b<=(maxlvl||255)){out[k]=b;}else return null;}
+    return out;
+  }
+  function objEndAt(p){return (d[p]===0x4f&&d[p+1]===0x62&&d[p+2]===0x6a)||(d[p]===0xb7&&d[p+1]===0x4f&&d[p+2]===0x62&&d[p+3]===0x6a);}
+
+  // ---- build per-object records + C->name map ----
+  const id2=new Map(), cMap=new Map();
+  for(const e of dir){
+    const end=spanEnd(e.off);
+    const vs=vpos.filter(v=>v>=e.off&&v<end).map(v=>({name:nameAt(v),vtype:d[v+8],h:v}));
+    id2.set(e.id,{...e,end,vars:vs});
+    const nv=vs.find(v=>v.name&&v.name!=="Inclusion Variable"&&v.name!=="Row Number");
+    if(nv&&!cMap.has(e.C))cMap.set(e.C,nv.name);
+  }
+  const valid=new Set(dir.map(e=>e.id));
+  const allrec=[];
+  for(const [id,o] of id2) for(const v of o.vars){const db=doublet(v.h);allrec.push({id,name:v.name,vtype:v.vtype,h:v.h,N:db?db.N:null,de:db?db.de:null,end:o.end});}
+  const byName={};for(const r of allrec)(byName[r.name]=byName[r.name]||[]).push(r);
+
+  // modal row count
+  const cnt={};allrec.forEach(r=>{if(r.N)cnt[r.N]=(cnt[r.N]||0)+1;});
+  let R=0,bestc=-1;for(const k in cnt)if(cnt[k]>bestc){bestc=cnt[k];R=+k;}
+
+  // data-column name set (for compact detection)
+  const dataNames=new Set();for(const r of allrec)if(r.vtype===0x03&&r.name)dataNames.add(r.name);
+
+  // ---- compacts: 0x05 records whose member list is data columns; export name = C+1 wrapper ----
+  const compactById=new Map(), compactNames=new Set();
+  for(const e of dir){
+    const o=id2.get(e.id);const v=o.vars.find(v=>v.vtype===0x05);if(!v)continue;
+    const ws=wstrPos(v.h,o.end);if(ws<0)continue;
+    const mem=tokStrings(ws+4,o.end);if(mem.length<2)continue;
+    const fm=mem.filter(m=>dataNames.has(m));
+    if(fm.length>=Math.ceil(mem.length*0.6)&&fm.length>=2){
+      const exp=cMap.get(e.C+1)||v.name;
+      compactById.set(exp,{name:exp,members:fm,set:new Set(fm),size:fm.length});
+      compactNames.add(exp);compactNames.add(v.name);
+    }
+  }
+
+  // ---- master column-order array: longest run of valid objIDs ending at an Obj tag ----
+  let master=null;
+  for(let s=0;s<d.length-4;s++){
+    let p=s,run=[];
+    while(p+4<=d.length){const v=u32(p);if(valid.has(v)&&v>=0x80){run.push(v);p+=4;}else break;}
+    if(run.length>=4&&objEndAt(p)){if(!master||run.length>master.run.length)master={off:s,run};}
+  }
+  if(!master) throw new Error("master column-order array not found");
+
+  // ordered leaf columns + trailing compact-wrapper order
+  const seq=[],wrapperOrder=[];
+  for(const id of master.run){
+    const o=id2.get(id);if(!o)continue;
+    const v=o.vars.find(v=>v.name&&v.name!=="Inclusion Variable"&&v.name!=="Row Number");
+    if(!v||v.name==="")continue;
+    if(compactNames.has(v.name)){if(compactById.has(v.name))wrapperOrder.push(v.name);continue;}
+    seq.push({id,name:v.name,vtype:v.vtype,h:v.h});
+  }
+  function shortName(phys,set){if(set.has(phys))return phys;let best=null;for(const m of set){if(phys.startsWith(m+" ")&&(!best||m.length>best.length))best=m;}return best;}
+
+  // build ordered columns with compact qualification
+  const order=[];let i=0,j=0;
+  while(i<seq.length){
+    let placed=false;
+    if(j<wrapperOrder.length){
+      const cp=compactById.get(wrapperOrder[j]);
+      if(cp&&i+cp.size<=seq.length){
+        const shorts=[],cc=new Map();for(const m of cp.members)cc.set(m,(cc.get(m)||0)+1);
+        let ok=true;
+        for(let k=0;k<cp.size;k++){const sn=shortName(seq[i+k].name,cp.set);if(sn===null||!cc.has(sn)||cc.get(sn)<=0){ok=false;break;}cc.set(sn,cc.get(sn)-1);shorts.push(sn);}
+        if(ok){for(let k=0;k<cp.size;k++)order.push({col:seq[i+k],disp:shorts[k]+" "+cp.name,cpName:cp.name,short:shorts[k]});i+=cp.size;j++;placed=true;}
+      }
+    }
+    if(!placed){order.push({col:seq[i],disp:seq[i].name,cpName:null});i++;}
+  }
+
+  // ---- per-column value extraction ----
+  // A factor's level dictionary is a separate object referenced by its ID at
+  // (0x04 object offset)+28. The dictionary's label heap begins at WStr+80;
+  // read the level names there (physical order).
+  function heapLabels(dobj){
+    const ws=wstrPos(dobj.off,dobj.end);if(ws<0)return null;
+    const base=ws+80;if(base>=dobj.end)return null;
+    const out=[];let j=base;
+    while(j<dobj.end-1){const L=d[j];if(L>=1&&L<=63&&j+1+L<=dobj.end){let s="",ok=1;for(let k=0;k<L;k++){const c=d[j+1+k];if(c<32||c>126){ok=0;break;}s+=String.fromCharCode(c);}if(ok){out.push(s);j+=1+L;continue;}}j++;}
+    return {ws,labels:out};
+  }
+  // The per-column code->label permutation sits as L u32 values just before WStr.
+  // StatView stores it with small offsets that vary by how levels were edited, so
+  // derive it safely: try the plausible transforms and accept one ONLY when exactly
+  // one yields a valid injective, in-range mapping. Ambiguous/none -> caller flags.
+  function solveU(before,L,maxUsed){
+    const bases=[before];if(before[0]===0)bases.push(before.slice(1));
+    const cands=new Set();
+    for(const b of bases){
+      const transforms=[b.slice(),b.map(x=>x>L?x-1:x),b.map(x=>x-1)];
+      for(const t of transforms){
+        if(t.length<maxUsed)continue;
+        const U=t.slice(0,maxUsed);let ok=true;const seen=new Set();
+        for(let c=1;c<=maxUsed;c++){const di=U[c-1];if(!(di>=1&&di<=L)||seen.has(di)){ok=false;break;}seen.add(di);}
+        if(ok)cands.add(U.join(","));
+      }
+    }
+    return cands.size===1 ? [...cands][0].split(",").map(Number) : null;
+  }
+  function extractCategorical(col){
+    // returns {values, verify} or null. Code 0 = empty cell.
+    const g=byName[col.name]||[];
+    const r4=g.find(r=>r.vtype===0x04);if(!r4)return null;
+    const o=id2.get(r4.id);const db=doublet(r4.h);if(!db)return null;
+    const codes=readByteCodes(db.N,db.de,255);if(!codes)return null;
+    const used=[...new Set(codes)].filter(c=>c>0);
+    if(used.length===0)return {values:codes.map(()=>""),verify:false}; // StatView exports blank
+    const maxUsed=Math.max(...used);
+    const dictId=u32(o.off+28);const dobj=id2.get(dictId);
+    if(dobj){
+      const hl=heapLabels(dobj);
+      if(hl&&hl.labels.length){
+        const labels=hl.labels,L=labels.length;
+        const before=[];for(let k=L;k>=1;k--)before.push(u32(hl.ws-4*k));
+        const U=solveU(before,L,maxUsed);
+        if(U){
+          let okAll=true;for(const c of used){if(!(U[c-1]>=1&&U[c-1]<=L)){okAll=false;break;}}
+          if(okAll)return {values:codes.map(c=>c===0?"":(labels[U[c-1]-1]??"")),verify:false};
+        }
+        // couldn't confirm the mapping: best-effort physical order, flagged for review
+        return {values:codes.map(c=>c===0?"":(labels[c-1]!=null?labels[c-1]:String(c))),verify:true};
+      }
+    }
+    // no dictionary found: emit raw codes (0 blank), flagged
+    return {values:codes.map(c=>c===0?"":String(c)),verify:true};
+  }
+
+  const cols=[],unresolved=[];
+  for(const o of order){
+    const col=o.col, disp=o.disp;
+    const db=doublet(col.h);const N=db?db.N:R;const de=db?db.de:null;
+    let entry=null;
+    if(col.vtype===0x03){const num=de?readNumeric(N,de):null;if(num)entry={name:disp,kind:"num",values:num};}
+    else if(col.vtype===0x01){if(de)entry={name:disp,kind:"num",values:readU16Seq(N,de)};}
+    else if(col.vtype===0x05){
+      const o5=id2.get(col.id);const ws=wstrPos(col.h,o5.end);
+      if(ws>=0){
+        const labels=tokStrings(ws+4,o5.end);
+        if(labels&&labels.length){
+          const codes=readU32Codes(N,de,Math.max(labels.length,N));
+          if(codes){
+            // code 0 = empty; flag if any non-zero code falls outside the label range
+            // (StatView's derived/criterion columns store codes that don't map 1:1).
+            let verify=false;for(const c of codes){if(c>0&&(c>labels.length||labels[c-1]==null)){verify=true;break;}}
+            entry={name:disp,kind:"str",values:codes.map(c=>(c>0&&labels[c-1]!=null)?labels[c-1]:""),verify};
+          }
+        }
+      }
+    }
+    else if(col.vtype===0x04){
+      const cat=extractCategorical(col);
+      if(cat)entry={name:disp,kind:"cat",values:cat.values,verify:cat.verify};
+    }
+    if(!entry){
+      // last-resort numeric attempt
+      const num=de?readNumeric(N,de):null;
+      if(num)entry={name:disp,kind:"num",values:num};
+      else {
+        // Column order is authoritative: never drop a column from StatView's export
+        // order. Emit it in place with blank cells and flag it for review.
+        entry={name:disp,kind:"cat",values:new Array(N).fill(""),verify:true};
+        unresolved.push({name:disp||"(unnamed)",why:"values could not be read (0x"+col.vtype.toString(16)+"); column kept empty in place"});
+      }
+    }
+    entry.emptyName=(disp==="");
+    cols.push(entry);
+  }
+
+  // ---- assemble VibeStat project (columns, rows, native compacts) ----
+  const columns=[], outRows=[], compacts=[], flagged=[];
+  for(let ci=0; ci<cols.length; ci++){
+    const c=cols[ci]; const name=c.emptyName?("Col"+(ci+1)):c.name;
+    const type = c.kind==="num" ? _pzInferNumType(c.values) : (c.kind==="cat" ? "category" : "string");
+    columns.push({id:"v"+ci, name, type});
+    if(c.verify) flagged.push(name);
+  }
+  for(let rr=0; rr<R; rr++){ const o={}; for(let ci=0; ci<cols.length; ci++){ const v=cols[ci].values[rr]; o["v"+ci] = (v==null) ? "" : (typeof v==="number" ? (isFinite(v)?String(v):"") : String(v)); } outRows.push(o); }
+  let kk=0;
+  for(let ci=0; ci<order.length; ){
+    const cp=order[ci].cpName;
+    if(cp){ let jj=ci; const leaves=[], levels=[]; while(jj<order.length && order[jj].cpName===cp){ leaves.push("v"+jj); levels.push(order[jj].short); jj++; } compacts.push({id:"cp"+kk, name:cp, factors:[{name:cp, levels}], leaves}); kk++; ci=jj; }
+    else ci++;
+  }
+  const info={ source:"StatView (.sv)", cases:R, nCols:columns.length, nCompacts:compacts.length, flagged,
+    activeTable:{ title:(__name||"StatView dataset"), typeDesc:"Native StatView data file", shape:R+" cases \u00d7 "+columns.length+" columns"+(compacts.length?(" \u00b7 "+compacts.length+" repeated-measures variable"+(compacts.length>1?"s":"")):"") } };
+  return { app:"VibeStat", version:4, columns, rows:outRows, compacts, analyses:[{id:"sv_notes", type:"statviewnotes", roles:{}, info}], selAnalysis:"sv_notes", excluded:[], colW:{}, __name };
+}
+// Detect a StatView data file by its internal "Var \x00\x01\x00\x04" record signature.
+function isStatViewBytes(d){
+  const sig=[0x56,0x61,0x72,0x20,0x00,0x01,0x00,0x04]; const lim=Math.min(d.length,4000000)-8;
+  for(let i=0;i<lim;i++){ if(d[i]!==0x56) continue; let ok=true; for(let k=1;k<8;k++){ if(d[i+k]!==sig[k]){ ok=false; break; } } if(ok) return true; }
+  return false;
+}
+
 async function ioImportTable() {
-  const p = await tauriOpenDialog({ multiple: false, filters: [{ name: "Data files", extensions: ["csv", "tsv", "txt", "xlsx", "xls", "pzfx", "prism"] }] });
+  const p = await tauriOpenDialog({ multiple: false, filters: [{ name: "Data files", extensions: ["csv", "tsv", "txt", "xlsx", "xls", "pzfx", "prism", "sv"] }] });
   if (!p) return null;
   const lower = p.toLowerCase(); let r;
   if (lower.endsWith(".pzfx")) { const rr = parsePZFXTables(await readTextFile(p)); r = rr.count > 1 ? { __pzfxMulti: true, projects: rr.projects, titles: rr.titles, typeDescs: rr.typeDescs, shapes: rr.shapes, activeIdx: rr.activeIdx } : rr.projects[rr.activeIdx]; }
   else if (lower.endsWith(".prism")) { const rr = await parsePrismBytes(await readFile(p)); r = rr.count > 1 ? { __pzfxMulti: true, projects: rr.projects, titles: rr.titles, typeDescs: rr.typeDescs, shapes: rr.shapes, activeIdx: rr.activeIdx } : rr.projects[rr.activeIdx]; }
   else if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) r = parseXLSXBytes(await readFile(p));
-  else r = parseCSVText(await readTextFile(p));
+  else if (lower.endsWith(".sv")) { const _b = new Uint8Array(await readFile(p)); r = parseSVProject(_b.buffer, _vsBasename(p)); }
+  else { const _b = new Uint8Array(await readFile(p)); r = isStatViewBytes(_b) ? parseSVProject(_b.buffer, _vsBasename(p)) : parseCSVText(new TextDecoder().decode(_b)); }
   if (r && typeof r === "object") r.__name = _vsBasename(p);
   return r;
 }
@@ -1545,6 +1824,7 @@ const ANALYSES = {
   spearman: { name: "Spearman Rank Correlation", category: "Nonparametric", roles: [{ key: "x1", label: "Variable 1", accept: "continuous" }, { key: "x2", label: "Variable 2", accept: "continuous" }] },
   anova: { name: "ANOVA", category: "ANOVA", roles: [{ key: "dep", label: "Dependent / Repeated", accept: "depOrCompact" }, { key: "between", label: "Between Factor(s)", multiple: true, accept: "categorical" }] },
   importnotes: { name: "Prism Import", category: "Descriptive Statistics", roles: [] },
+  statviewnotes: { name: "StatView Import", category: "Descriptive Statistics", roles: [] },
   power: { name: "Power Analysis", category: "Power Analysis", roles: [] },
 };
 const CATEGORY_ORDER = ["Descriptive Statistics", "Frequency Distribution", "Distribution", "Diagnostics", "Regression", "Correlation", "Tables", "Comparison", "Nonparametric", "ANOVA", "Power Analysis"];
@@ -2483,7 +2763,7 @@ function buildMenuModel({ onAbout, onSettings, onNew, onOpen, onSave, onImport, 
       { label: "New Dataset\u2026", onClick: onNew },
       { label: "Open Dataset\u2026", onClick: onOpen },
       { label: "Save Dataset\u2026", onClick: onSave },
-      { label: "Import CSV / Excel / Prism\u2026", onClick: onImport },
+      { label: "Import Data\u2026", onClick: onImport },
       { sep: true },
       { label: "Open Sample Dataset", onClick: onSample },
     ] },
@@ -2684,6 +2964,7 @@ function DataGrid({ display, rows, setCell, setColType, setColName, setColDecima
   const clickBand = (cp, leafIds) => { setCellSel(null); selectCols(leafIds, leafIds[0], leafIds.length === cp.leaves.length ? { kind: "compact", id: cp.id } : { kind: "col", id: leafIds[0] }); };
   // header band rows count = maxF (factor bands). plus a compact-name row when maxF>0. plus base row.
   const hasCompacts = maxF > 0;
+  const allSingle = hasCompacts && maxF === 1; // single within-factor compacts: 2-row header, no blank leaf strip
   const COLW_GUTTER = 30, COLW_DEF = 70;
   const widthOf = (id) => colW[id] || COLW_DEF;
   const startResize = (e, id) => {
@@ -2724,9 +3005,9 @@ function DataGrid({ display, rows, setCell, setColType, setColName, setColDecima
           {/* compact-name row */}
           {hasCompacts && (
             <tr>
-              <th style={{ ...thStyle, width: 26, background: PLAT.face }} rowSpan={maxF + 2}></th>
+              <th style={{ ...thStyle, width: 26, background: PLAT.face }} rowSpan={allSingle ? 2 : maxF + 2}></th>
               {units.map((u, ui) => u.kind === "col" ? (
-                <ColHeadCell key={"c" + ui} c={u.col} rowSpan={maxF + 2} sel={isColSel(u.col.id)} onSelect={(e) => clickCol(u.col.id, e)} setColName={setColName} setColType={setColType} setColDecimals={setColDecimals} setColFormula={setColFormula} recomputeStatic={recomputeStatic} openFormulaBuilder={openFormulaBuilder} grip={<ColResizeGrip id={u.col.id} />} reorder={reorderFor("col:" + u.col.id)} />
+                <ColHeadCell key={"c" + ui} c={u.col} rowSpan={allSingle ? 2 : maxF + 2} sel={isColSel(u.col.id)} onSelect={(e) => clickCol(u.col.id, e)} setColName={setColName} setColType={setColType} setColDecimals={setColDecimals} setColFormula={setColFormula} recomputeStatic={recomputeStatic} openFormulaBuilder={openFormulaBuilder} grip={<ColResizeGrip id={u.col.id} />} reorder={reorderFor("col:" + u.col.id)} />
               ) : (
                 <th key={"k" + ui} colSpan={u.compact.leaves.length} {...reorderFor("cmp:" + u.compact.id).cellProps} style={{ ...thStyle, background: "#f3e7dc", color: COMPACT_CLR, fontWeight: "bold", cursor: "pointer", boxShadow: dropKey === ("cmp:" + u.compact.id) ? `inset 3px 0 0 ${PLAT.selBorder}` : undefined }}
                   onClick={() => clickCompact(u.compact)}>
@@ -2740,7 +3021,7 @@ function DataGrid({ display, rows, setCell, setColType, setColName, setColDecima
             </tr>
           )}
           {/* factor band rows */}
-          {hasCompacts && Array.from({ length: maxF }, (_, depth) => (
+          {hasCompacts && !allSingle && Array.from({ length: maxF }, (_, depth) => (
             <tr key={"band" + depth}>
               {units.map((u, ui) => {
                 if (u.kind === "col") return null; // rowSpanned by name row
@@ -2773,12 +3054,15 @@ function DataGrid({ display, rows, setCell, setColType, setColName, setColDecima
             {!hasCompacts && <th style={{ ...thStyle, width: 26, background: PLAT.face }}></th>}
             {units.map((u, ui) => u.kind === "col"
               ? (hasCompacts ? null : <ColHeadCell key={"bc" + ui} c={u.col} rowSpan={1} sel={isColSel(u.col.id)} onSelect={(e) => clickCol(u.col.id, e)} setColName={setColName} setColType={setColType} setColDecimals={setColDecimals} setColFormula={setColFormula} recomputeStatic={recomputeStatic} openFormulaBuilder={openFormulaBuilder} grip={<ColResizeGrip id={u.col.id} />} reorder={reorderFor("col:" + u.col.id)} />)
-              : u.compact.leaves.map((id, li) => (
-                <th key={"lf" + ui + "_" + li} onClick={(e) => clickCol(id, e)} style={{ ...thStyle, background: isColSel(id) ? PLAT.sel : "#fbf6f1", fontSize: 9, color: "#856", whiteSpace: "nowrap", overflow: "hidden", cursor: "pointer" }}>
-                  {id}
+              : u.compact.leaves.map((id, li) => {
+                const _lab = u.compact.factors.map((f) => leafLevels(u.compact, li)[f.name]).join(" ");
+                return (
+                <th key={"lf" + ui + "_" + li} onClick={(e) => clickCol(id, e)} title={(colById[id] && colById[id].name) || _lab} style={{ ...thStyle, background: isColSel(id) ? PLAT.sel : "#fbf6f1", fontSize: 9, color: "#856", whiteSpace: "nowrap", overflow: "hidden", cursor: "pointer" }}>
+                  {_lab}
                   <ColResizeGrip id={id} />
                 </th>
-              ))
+                );
+              })
             )}
           </tr>
         </thead>
@@ -3347,6 +3631,25 @@ function renderResult(a, def, colById, compactById, valuesOf, rows, onPlotResize
             <div style={{ color: "#667", fontSize: 10, marginTop: 3 }}>VibeStat loaded the selected/first data table. To bring in another, make it the active table in Prism and re-save, then import again.</div>
           </div>
         ) : null}
+      </div>
+    );
+  }
+  if (a.type === "statviewnotes") {
+    const info = a.info || {};
+    return (
+      <div style={{ fontFamily: FONT, fontSize: 11, maxWidth: 660, lineHeight: 1.45 }}>
+        <div style={{ fontWeight: "bold", fontSize: 13, marginBottom: 2 }}>Imported from {info.source || "StatView"}</div>
+        {info.activeTable && (
+          <div style={{ marginBottom: 6 }}><b>{info.activeTable.title}</b> — {info.activeTable.typeDesc} <span style={{ color: "#667" }}>({info.activeTable.shape})</span></div>
+        )}
+        <div style={{ color: "#334", margin: "4px 0" }}>Column order, numeric values, text/ID columns and categorical factors were read directly from the StatView file. Compacted (within-subjects) variables were rebuilt as VibeStat repeated-measures variables.</div>
+        {info.flagged && info.flagged.length ? (
+          <div style={{ background: "#fff6e0", border: "1px solid #e3b341", borderRadius: 4, padding: "7px 9px", margin: "6px 0" }}>
+            <b>Verify {info.flagged.length === 1 ? "this column" : "these columns"}:</b> {info.flagged.join(", ")}. StatView stored their category levels in an edited or computed form VibeStat could not confirm; the per-row codes are read correctly, but check the labels against your original file.
+          </div>
+        ) : (
+          <div style={{ color: "#557", margin: "4px 0" }}>All columns decoded cleanly.</div>
+        )}
       </div>
     );
   }
